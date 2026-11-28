@@ -6,6 +6,7 @@ vivado_*.backup.*
 vivado.log
 vivado.jou
 vivado_*.str
+.Xil/
 
 # Auxiliary documents
 docs/*
