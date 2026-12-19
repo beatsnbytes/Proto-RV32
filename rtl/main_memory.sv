@@ -31,12 +31,11 @@
 
 
     // --- Load initial memory image ---
-    `ifdef FORMAL
-        // backing_mem left unconstrained for formal verification
+    `ifdef SYNTHESIS 
+        initial $readmemh("/home/vatistas/hdl_rampup/sv-learning/rtl/test_lines.hex", backing_mem); 
     `else
-     initial $readmemh(DMEM_HEX_FILE, backing_mem);
-//    initial $readmemh("/home/vatistas/hdl_rampup/sv-learning/sw/bringup/build/coremark_lines.hex", backing_mem);
-    `endif
+       initial $readmemh(DMEM_HEX_FILE, backing_mem);
+    `endif    
     
     logic [31:0] mem_addr_offset, base_offset;
 

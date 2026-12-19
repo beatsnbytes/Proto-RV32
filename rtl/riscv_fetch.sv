@@ -12,11 +12,10 @@ module riscv_fetch #(
 
     logic [31:0] imem [16383:0]; // The 64KB memory
 
-    `ifdef FORMAL // TODO implement functionality for formal verification. This is never excercised now
-        // imem left unconstrained for formal verification
+    `ifdef SYNTHESIS // TODO implement functionality for formal verification. This is never excercised now
+        initial $readmemh("/home/vatistas/hdl_rampup/sv-learning/rtl/test_words.hex", imem); 
     `else
-       initial $readmemh(IMEM_HEX_FILE, imem); // Reading the instructions from a hex file
-        // initial $readmemh("/home/vatistas/hdl_rampup/sv-learning/rtl/test_words.hex", imem); // Reading the instructions from a hex file
+       initial $readmemh(IMEM_HEX_FILE, imem); // Reading the instructions from a hex file   
     `endif
 
     assign instr = imem[pc[15:2]]; // Word addressed imem and 32bit instructions. Not counting the 2 LSBs

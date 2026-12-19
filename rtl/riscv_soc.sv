@@ -4,8 +4,8 @@
 //TODO change the assertions module hierarchies
 
 module riscv_soc #(
-    parameter string IMEM_HEX_FILE = "custom_c_words.hex", // Deliberately unset so if the forwarding parameter chain is broken, it produces a loud failure instead of a silent error,
-    parameter string DMEM_HEX_FILE = "custom_c_lines.hex"
+    parameter string IMEM_HEX_FILE = "UNSET.hex", // Deliberately unset so if the forwarding parameter chain is broken, it produces a loud failure instead of a silent error,
+    parameter string DMEM_HEX_FILE = "UNSET.hex" //custom_c_lines
 )(
     input logic clk,
     input logic rst,

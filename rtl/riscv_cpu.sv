@@ -198,12 +198,15 @@ module riscv_cpu #(
         .prediction_taken(prediction_taken)
     );
 
+    logic id_valid_instr, ex_valid_instr, mem_valid_instr, wb_valid_instr;
+
     always_ff @(posedge clk) begin
         if(rst) begin // Removed branch_taken from here because it was causing JAL/R instructions while stall to be lost in the pipeline (they werent stalling)
             id_pc <= '0;
             id_instr <= '0;
             id_prediction_taken <= '0;
             id_prediction_target <= '0;
+            id_valid_instr <= 1'b0;
         end else if (muldiv_busy || load_use_hzrd_bubble || mem_stall) begin
             // FREEZE - hold current values - no assignment needed here 
         end else if (misprediction || jal_jump_flush) begin 
@@ -212,11 +215,13 @@ module riscv_cpu #(
             id_instr <= '0;
             id_prediction_taken <= '0;
             id_prediction_target <= '0;
+            id_valid_instr <= 1'b0;
         end else begin
             id_pc <= if_pc;
             id_instr <= if_instr;
             id_prediction_taken <= prediction_taken;
             id_prediction_target <= prediction_target;
+            id_valid_instr <= 1'b1;
         end
     end
    
@@ -275,6 +280,7 @@ module riscv_cpu #(
             ex_is_flush <= 1'b0;
             ex_prediction_taken <= '0;
             ex_prediction_target <= '0;
+            ex_valid_instr <= 1'b0;
         end else if (mem_stall || muldiv_busy) begin
             // FREEZE - hold current values - no assignment needed here 
         end else if (load_use_hzrd_bubble || misprediction) begin //TODO remove branch_taken // load_use_hazard has to insert a bubble but has to have lower priority than mem_stall so we have to duplicate the zero branches.
@@ -300,7 +306,8 @@ module riscv_cpu #(
             ex_is_jalr <= 1'b0;
             ex_is_flush <= 1'b0;
             ex_prediction_taken <= '0;
-            ex_prediction_target <= '0;            
+            ex_prediction_target <= '0;    
+            ex_valid_instr <= 1'b0;        
         end else begin
             ex_rs1_addr <= rs1_addr;
             ex_rs2_addr <= rs2_addr;
@@ -323,7 +330,8 @@ module riscv_cpu #(
             ex_is_jalr <= is_jalr;
             ex_is_flush <= is_flush;
             ex_prediction_taken <= id_prediction_taken;
-            ex_prediction_target <= id_prediction_target;            
+            ex_prediction_target <= id_prediction_target;    
+            ex_valid_instr <= id_valid_instr;        
         end
     end
 
@@ -387,6 +395,7 @@ module riscv_cpu #(
             mem_is_jalr <= 1'b0;
             mem_func3 <= 3'b0;
             mem_is_flush <= 1'b0;
+            mem_valid_instr <= 1'b0;        
         end else if (mem_stall) begin
             // FREEZE - hold current values - no assignment needed here
         end else if (muldiv_busy) begin
@@ -402,6 +411,7 @@ module riscv_cpu #(
             mem_is_jalr <= 1'b0;
             mem_func3 <= 3'b0;
             mem_is_flush <= 1'b0;
+            mem_valid_instr <= 1'b0;
         end else begin
             mem_exec_result <= exec_result;
             mem_exec_op <= ex_exec_op;
@@ -416,6 +426,7 @@ module riscv_cpu #(
             mem_is_jalr <= ex_is_jalr;
             mem_func3 <= ex_func3;
             mem_is_flush <= ex_is_flush;
+            mem_valid_instr <= ex_valid_instr;
         end
     end
 
@@ -538,6 +549,7 @@ logic busy;
             wb_pc <= 32'b0;
             wb_is_jal <= 1'b0;
             wb_is_jalr <= 1'b0;
+            wb_valid_instr <= 1'b0;
         end else begin
             wb_exec_result <= mem_exec_result;
             wb_memory_to_reg <= mem_memory_to_reg;
@@ -547,12 +559,14 @@ logic busy;
             wb_pc <= mem_pc;
             wb_is_jal <= mem_is_jal;
             wb_is_jalr <= mem_is_jalr;
+            wb_valid_instr <= mem_valid_instr;
         end
     end
 
     // Pass to the outer world via SoC ouput
     assign cpu_wb_pc = wb_pc;
 
+    // Prune later if both instruction counts stay the same
     always_ff @(posedge clk) begin : minstret_signal_generation
         if (rst) begin
             last_wb_pc <= 32'b0;
@@ -560,7 +574,8 @@ logic busy;
             last_wb_pc <= wb_pc;
         end
     end
-    assign is_retired_inst_valid = ((last_wb_pc != wb_pc) && (last_wb_pc != 32'b0)); // If the PC changed and its not a NOP
+    // assign is_retired_inst_valid = ((last_wb_pc != wb_pc) && (last_wb_pc != 32'b0)); // If the PC changed and its not a NOP
+    assign is_retired_inst_valid = wb_valid_instr; // If the instruction in the WB stage is valid then it is retired. This is a more robust way to assert this signal since it will not be affected by flushes or stalls.
 
 
     always_comb begin : writeback_logic

@@ -26,13 +26,13 @@ module riscv_soc_tb;
     always #5 clk = ~clk;
 
     // --- Program-completion / hang detection ---
-    logic [31:0] prev_pc, wb_pc_delayed;
+    logic [31:0] prev_pc, current_pc;
     int repeat_count;
     logic [31:0] cycle_count;
-    localparam int HALT_THRESHOLD = 2;
+    localparam int HALT_THRESHOLD = 10;
     // change the values below per test
     localparam int unsigned EXPECTED_RESULT = 39600;  // matches telemetry[0]
-    localparam int telemetry_start = 32'h4120; // 32'h4130  memory line where telemetry results start. Can fit up to 4 32b results. The rest spill to the next line // TODO change here accoring to telemetry line
+    localparam int telemetry_start = 32'h4130; // 32'h4130  memory line where telemetry results start. Can fit up to 4 32b results. The rest spill to the next line // TODO change here accoring to telemetry line
 
     // // TRACE DUMPING TODO enable only for lockstep verification with Spike
     // integer rtl_trace_file;
@@ -44,19 +44,14 @@ module riscv_soc_tb;
 
     // always @(posedge clk) begin
     //     wb_pc_delayed_trace <= dut.riscv_cpu_inst.wb_pc;
-
     //     if (dut.riscv_cpu_inst.is_retired_inst_valid) begin
     //         $fwrite(rtl_trace_file, "%h\n", wb_pc_delayed_trace);
     //     end
     // end
 
-
-
+    assign current_pc = dut.riscv_cpu_inst.wb_pc;
 
     always @(posedge clk) begin
-
-        wb_pc_delayed <= dut.riscv_cpu_inst.wb_pc; // Delay the wb_pc to align with the valid retirement signal
-        // wb_pc_delayed <= cpu_wb_pc;
 
         if (rst) begin
             prev_pc      <= 32'hFFFF_FFFF;  // force mismatch right after reset
@@ -65,14 +60,19 @@ module riscv_soc_tb;
         end else begin
             cycle_count <= cycle_count + 1;
             if (dut.riscv_cpu_inst.is_retired_inst_valid) begin
-                if (prev_pc == wb_pc_delayed) begin
+                if (prev_pc == current_pc) begin
                     repeat_count <= repeat_count + 1;
+                end else begin
+                    repeat_count <= 0;
                 end
-                prev_pc <= wb_pc_delayed;
+                prev_pc <= current_pc;
+            end else begin
+                repeat_count <= 0;
             end
+        end
+    
             
-            // if (repeat_count > HALT_THRESHOLD) begin
-            if(dut.riscv_cpu_inst.wb_pc == 32'h30) begin //TODO fix here. now explicitly looking for 2c or 30 make it general woth an exception
+            if (repeat_count > HALT_THRESHOLD) begin
                 // Compute the line + word-within-line for each address, matching
                 // the packing bin2hex.py used (word0 = lowest bits of the 128-bit line)
                 automatic int telemetry_results_memory_line = telemetry_start >> 4;
@@ -97,30 +97,29 @@ module riscv_soc_tb;
                 automatic int unsigned coremark_cycles  = dut.main_memory_inst.backing_mem[telemetry_results_memory_line][63:32];
                 
                 // ///// 1. Measure and print total IPC from coremark - respective change at the core_main.c /////////////
-                // automatic int unsigned total_instructions     = dut.main_memory_inst.backing_mem[telemetry_results_memory_line][95:64];
-                // automatic int unsigned total_cycles  = dut.main_memory_inst.backing_mem[telemetry_results_memory_line][127:96];  
+                automatic int unsigned total_instructions     = dut.main_memory_inst.backing_mem[telemetry_results_memory_line][95:64];
+                automatic int unsigned total_cycles  = dut.main_memory_inst.backing_mem[telemetry_results_memory_line][127:96];  
 
-                // $display("iterations=%0d, total_cycles=%0d, instructions=%0d, cycles=%0d",                        
-                //         iterations, coremark_cycles, total_instructions, total_cycles);
-                // $display("IPC = %0.4f", real'(total_instructions) / real'(total_cycles));  // caution: see note below
+                $display("iterations=%0d, total_cycles=%0d, instructions=%0d, cycles=%0d",                        
+                        iterations, coremark_cycles, total_instructions, total_cycles);
+                $display("IPC = %0.4f", real'(total_instructions) / real'(total_cycles));  // caution: see note below
                 ///////// End 1. //////////////////////////////////////
 
                 /// 2. Measure and print total crc for validation from coremark - respective change at the core_main.c /////////////
-                automatic int unsigned crc_final     = dut.main_memory_inst.backing_mem[telemetry_results_memory_line][95:64];
-                automatic int unsigned total_errors  = dut.main_memory_inst.backing_mem[telemetry_results_memory_line][127:96];                
+                // automatic int unsigned crc_final     = dut.main_memory_inst.backing_mem[telemetry_results_memory_line][95:64];
+                // automatic int unsigned total_errors  = dut.main_memory_inst.backing_mem[telemetry_results_memory_line][127:96];                
 
-                $display("iterations=%0d, total_cycles=%0d, crc=0x%04h, total_errors=%0d",
-                        iterations, coremark_cycles, crc_final, total_errors);
+                // $display("iterations=%0d, total_cycles=%0d, crc=0x%04h, total_errors=%0d",
+                //         iterations, coremark_cycles, crc_final, total_errors);
                 /////// End 2. //////////////////////////////////////
 
 
                 // $fclose(rtl_trace_file);
  
-                $display("[%0t] Halt loop detected: PC stuck at %h", $time, wb_pc_delayed);                
+                $display("[%0t] Halt loop detected: PC stuck at %h", $time, current_pc);                
                 $finish;
             end
         end
-    end
 
     // Periodical printing (COREMARK)
     always @(posedge clk) begin
