@@ -2,6 +2,8 @@
 // The top level module that connects fetch&decode with execute
 
 //TODO perform a general code refactoring. bundle logic together per stage pipeline registers and reorder module instationation, seq and comb blocks where needed
+import riscv_cache_pkg::*;
+
 module riscv_cpu #(
    parameter string IMEM_HEX_FILE = "UNSET.hex"
  )(
@@ -20,7 +22,10 @@ module riscv_cpu #(
      input logic cpu_resp_valid,
      output logic cpu_resp_ready,
      // FPGA Outputs tha leave SoC level //
-     output logic [31:0] cpu_wb_pc
+     output logic [31:0] cpu_wb_pc,
+    // Dcache state inputs for monitoring
+    input cache_state_t dcache_current_state,
+    input cache_state_t dcache_next_state
 );
 
     logic [4:0] rs1_addr, rs2_addr, rd_addr;
@@ -93,6 +98,7 @@ module riscv_cpu #(
     logic ex_prediction_taken;
     logic misprediction;
     logic [31:0] actual_target;
+    logic ex_valid_instr;
 
     // ID Pipeline registers
     logic [31:0] id_pc;
@@ -119,6 +125,7 @@ module riscv_cpu #(
     logic [11:0] ex_csr_addr; // I hold only 4 bits at the rest of the pipeline
     logic [11:0] mem_csr_addr;
     logic is_csr, ex_is_csr;
+    logic id_valid_instr;
 
     // ID pipeline registers & signals
     logic id_prediction_taken;
@@ -136,6 +143,7 @@ module riscv_cpu #(
     logic [31:0] sized_load_data;
     logic [4:0] mem_exec_op;
     logic is_flush, ex_is_flush, mem_is_flush; // TODO maybe adopt this style on declaring all together rather than stage-by-stage
+    logic mem_valid_instr;  
 
     // WB pipeline registers
     logic [31:0] wb_exec_result;
@@ -154,6 +162,7 @@ module riscv_cpu #(
     logic [31:0] wb_return_address_data;
     logic [31:0] last_wb_pc;
     logic is_retired_inst_valid;
+    logic wb_valid_instr;
 
     // NEXT PC COMPUTATION
     always_ff @(posedge clk) begin
@@ -198,7 +207,44 @@ module riscv_cpu #(
         .prediction_taken(prediction_taken)
     );
 
-    logic id_valid_instr, ex_valid_instr, mem_valid_instr, wb_valid_instr;
+
+    logic event_mem_stall, event_muldiv_busy, event_load_use_hzrd_bubble, event_branch_misprediction;
+    logic event_mem_stall_raw, event_muldiv_busy_raw, event_load_use_hzrd_bubble_raw;
+    always_comb begin : event_monitoring_block  
+        // Prioritized stall events, mutually-exclusive
+        event_mem_stall = mem_valid_instr && mem_stall; 
+        event_muldiv_busy = muldiv_busy && ex_valid_instr && !event_mem_stall;
+        event_load_use_hzrd_bubble = load_use_hzrd_bubble && ex_valid_instr && id_valid_instr && !event_mem_stall && !event_muldiv_busy;
+        event_branch_misprediction = misprediction && ex_valid_instr && !event_mem_stall && !event_muldiv_busy && !event_load_use_hzrd_bubble;
+        
+        // Raw, non-mutually-exclusive-events for further analysis
+        event_mem_stall_raw = event_mem_stall; 
+        event_muldiv_busy_raw = muldiv_busy && ex_valid_instr;
+        event_load_use_hzrd_bubble_raw = load_use_hzrd_bubble && ex_valid_instr && id_valid_instr;
+    end
+
+    // Event counter block TODO Feed to the CSR registers to read accordingly from SW
+    localparam int STALL_CNT_WIDTH = 32;
+    logic [STALL_CNT_WIDTH-1 : 0] mem_stall_cc_counter, muldiv_busy_cc_counter, load_use_hzrd_cc_bubble_counter, branch_misprediction_cc_counter;
+    always_ff @(posedge clk) begin : stall_monitoring_logic
+        if (rst) begin
+            mem_stall_cc_counter <= '0;
+            muldiv_busy_cc_counter <= '0;
+            load_use_hzrd_cc_bubble_counter <= '0;
+            branch_misprediction_cc_counter <= '0;
+        end else begin
+            if (event_mem_stall) begin
+                mem_stall_cc_counter <= mem_stall_cc_counter + 1; 
+            end else if (event_muldiv_busy) begin
+                muldiv_busy_cc_counter <= muldiv_busy_cc_counter + 1;
+            end else if (event_branch_misprediction) begin
+                branch_misprediction_cc_counter <= branch_misprediction_cc_counter + 2;                 
+            end else if (event_load_use_hzrd_bubble) begin
+                load_use_hzrd_cc_bubble_counter <= load_use_hzrd_cc_bubble_counter + 1; 
+            end
+        end
+    end
+
 
     always_ff @(posedge clk) begin
         if(rst) begin // Removed branch_taken from here because it was causing JAL/R instructions while stall to be lost in the pipeline (they werent stalling)
@@ -207,9 +253,18 @@ module riscv_cpu #(
             id_prediction_taken <= '0;
             id_prediction_target <= '0;
             id_valid_instr <= 1'b0;
-        end else if (muldiv_busy || load_use_hzrd_bubble || mem_stall) begin
+        end else if (muldiv_busy || mem_stall) begin
             // FREEZE - hold current values - no assignment needed here 
-        end else if (misprediction || jal_jump_flush) begin 
+        end else if (misprediction) begin 
+            // TODO branch taken to be replaced by flush signal. could that be misprediction?
+            id_pc <= '0;
+            id_instr <= '0; //TODO replace with RISC-V NOP (addi x0, x0, 0) 0x13
+            id_prediction_taken <= '0;
+            id_prediction_target <= '0;
+            id_valid_instr <= 1'b0;
+        end else if (load_use_hzrd_bubble) begin
+            // FREEZE - hold current values - no assignment needed here
+        end else if (jal_jump_flush) begin 
             // TODO branch taken to be replaced by flush signal. could that be misprediction?
             id_pc <= '0;
             id_instr <= '0;
@@ -380,7 +435,7 @@ module riscv_cpu #(
     );
 
 
-    // MEM/EX pipeline register
+    // EX/MEM pipeline register
     always_ff @(posedge clk) begin
         if (rst) begin
             mem_exec_result <= 32'b0;
@@ -388,6 +443,7 @@ module riscv_cpu #(
             mem_memory_to_reg <= 1'b0;  
             mem_rd_addr <= 5'b0;
             mem_reg_wr_en <= 1'b0; 
+            mem_memory_read <= '0;
             mem_memory_write <= '0; 
             mem_memory_wr_data <= '0;
             mem_pc <= 32'b0;
@@ -397,13 +453,14 @@ module riscv_cpu #(
             mem_is_flush <= 1'b0;
             mem_valid_instr <= 1'b0;        
         end else if (mem_stall) begin
-            // FREEZE - hold current values - no assignment needed here
+            // FREEZE - hold current values - no assignmenwb_memory_load_datat needed here
         end else if (muldiv_busy) begin
             mem_exec_result <= 32'b0;
             mem_exec_op <= 5'b0;
             mem_memory_to_reg <= 1'b0;  
             mem_rd_addr <= 5'b0;
             mem_reg_wr_en <= 1'b0; 
+            mem_memory_read <= '0;
             mem_memory_write <= '0; 
             mem_memory_wr_data <= '0;
             mem_pc <= 32'b0;
@@ -431,6 +488,40 @@ module riscv_cpu #(
     end
 
 
+    localparam int DCACHE_COUNTER_WIDTH = 32;
+    logic event_dcache_access, event_dcache_read_hit, event_dcache_write_hit;
+    logic event_dcache_read_access, event_dcache_write_access, event_dcache_flush_access;
+    always_comb begin : cache_monitoring_logic
+        event_dcache_access = cpu_req_valid && cpu_req_ready && mem_valid_instr; /// Can be deduced by the valid handshake signal. This is the number of times the CPU has requested a cache access (read/write/flush)
+        event_dcache_read_access = event_dcache_access && mem_memory_read;
+        event_dcache_write_access = event_dcache_access && mem_memory_write;
+        event_dcache_flush_access = event_dcache_access && mem_is_flush;
+        event_dcache_read_hit = (dcache_current_state == DCACHE_IDLE) && (dcache_next_state == CPU_RESPOND) && mem_valid_instr && mem_memory_read; // Can be deduced by the valid handshake signal. This is the number of times the CPU has requested a cache access (read/write/flush)
+        event_dcache_write_hit = (dcache_current_state == DCACHE_IDLE) && (dcache_next_state == WRITE) && mem_valid_instr && mem_memory_write; // Can be deduced by the valid handshake signal. This is the number of times the CPU has requested a cache access (read/write/flush)
+
+    end
+    //TODO Why do I have a handshake when the mem instruction is not valid? Can this be legal?
+
+    logic [DCACHE_COUNTER_WIDTH-1:0] dcache_access_counter, dcache_read_hit_counter, dcache_write_hit_counter;
+    logic [DCACHE_COUNTER_WIDTH-1:0] dcache_read_access_counter, dcache_write_access_counter, dcache_flush_access_counter;
+    always_ff @(posedge clk) begin : dcache_event_counter_logic //TODO to be replaced by the respective csr register readout. This is just for debug purposes
+        if (rst) begin
+            dcache_access_counter <= '0;
+            dcache_read_hit_counter <= '0;
+            dcache_write_hit_counter <= '0;
+            dcache_read_access_counter <= '0;
+            dcache_write_access_counter <= '0;
+            dcache_flush_access_counter <= '0;
+        end else begin
+            dcache_access_counter <= event_dcache_access ? (dcache_access_counter + 1) : dcache_access_counter;
+            dcache_read_hit_counter <= event_dcache_read_hit ? (dcache_read_hit_counter + 1) : dcache_read_hit_counter;
+            dcache_write_hit_counter <= event_dcache_write_hit ? (dcache_write_hit_counter + 1) : dcache_write_hit_counter;
+            dcache_read_access_counter <= event_dcache_read_access ? (dcache_read_access_counter + 1) : dcache_read_access_counter;
+            dcache_write_access_counter <= event_dcache_write_access ? (dcache_write_access_counter + 1) : dcache_write_access_counter;
+            dcache_flush_access_counter <= event_dcache_flush_access ? (dcache_flush_access_counter + 1) : dcache_flush_access_counter;
+        end
+    end
+
     assign fwd_mem_rs1 = ( (mem_reg_wr_en && !mem_memory_to_reg) && (ex_rs1_addr == mem_rd_addr) 
                     && (mem_rd_addr != 5'b0)) ? 1'b1 : 1'b0;
     assign fwd_mem_rs2 = ( (mem_reg_wr_en && !mem_memory_to_reg) && (ex_rs2_addr == mem_rd_addr) 
@@ -439,7 +530,7 @@ module riscv_cpu #(
 
     // Following FSM model that takes care of the memory access (currently cache), design stall and the respective data transfers.
     typedef enum logic[1:0] {
-        IDLE = 2'b00,
+        MEM_IDLE = 2'b00,
         MEM_SEND_REQUEST = 2'b01,
         MEM_WAIT_RESPONSE = 2'b10
     } state_t;
@@ -449,7 +540,7 @@ module riscv_cpu #(
     // State transition
     always_ff @(posedge clk) begin
         if (rst) begin
-            current_state <= IDLE;
+            current_state <= MEM_IDLE;
         end else begin
             current_state <= next_state;
         end
@@ -458,12 +549,14 @@ module riscv_cpu #(
     // Next state logic
     always_comb begin
         case(current_state)
-            IDLE: next_state = (mem_memory_read || mem_memory_write || mem_is_flush) ? MEM_SEND_REQUEST : IDLE;
+            MEM_IDLE: next_state = (mem_memory_read || mem_memory_write || mem_is_flush) ? MEM_SEND_REQUEST : MEM_IDLE;
             MEM_SEND_REQUEST: next_state = cpu_req_ready ? MEM_WAIT_RESPONSE : MEM_SEND_REQUEST;
-            MEM_WAIT_RESPONSE: next_state = cpu_resp_valid ? IDLE : MEM_WAIT_RESPONSE;
-            default: next_state = IDLE;
+            MEM_WAIT_RESPONSE: next_state = cpu_resp_valid ? MEM_IDLE : MEM_WAIT_RESPONSE;
+            default: next_state = MEM_IDLE;
         endcase
     end
+
+logic mem_is_store_to_exclude_d, mem_load_use_hzrd_bubble_d;
 
 logic busy;
     // Output logic
@@ -481,7 +574,7 @@ logic busy;
                 cpu_req_valid = 1'b1;
                 cpu_req_write = mem_memory_write;                
                 cpu_addr = mem_exec_result; // In the case of a memory instruction the computed adress comes from the output of the ALU
-                cpu_wdata = mem_memory_wr_data;
+                cpu_wdata = mem_memory_wr_data; //TODO this should receive the wb_data in case we exclude the store from the load_use hazard bubble. This is because the ALU result is not the correct data to write in case of a store instruction that is dependent on a previous load instruction. The correct data to write is the one that comes from the WB stage (i.e the memory load result).
                 cpu_wmask = write_mask;
                 cpu_req_flush = mem_is_flush;
                 flush_mode = mem_func3; // 010 = single address, 011 = entire cache
@@ -493,6 +586,7 @@ logic busy;
         endcase
     end
     // End of cache-related FSM model
+
 
     always_comb begin:handle_sub_word_stores
         is_store_word = (mem_func3==3'b010);
@@ -535,7 +629,7 @@ logic busy;
         end
     end
 
-    assign mem_stall = (mem_memory_read || mem_memory_write || mem_is_flush) && !(cpu_resp_ready && cpu_resp_valid); // Safe only while cache handshake outputs are registered/glitch-free (Moore)
+    assign mem_stall = (mem_memory_read || mem_memory_write || mem_is_flush) && !(cpu_resp_ready && cpu_resp_valid) && mem_valid_instr; //TODO have put mem_valid. Should it be true too?// Safe only while cache handshake outputs are registered/glitch-free (Moore)
     assign memory_load_data = (cpu_resp_ready && cpu_resp_valid) ? sized_load_data : 32'b0;
 
     // MEM/WB pipeline register

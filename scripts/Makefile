@@ -6,12 +6,13 @@ TOP     ?= and_gate_tb
 RTL_DIR  = ../rtl
 TB_DIR   = ../tb
 TB_ASSERT_DIR = ../tb/assertions
-#CPU_DIR  = ../rtl/cpu
+PKG_FILES = $(wildcard $(RTL_DIR)/*_pkg.sv)
+RTL_FILES = $(filter-out $(PKG_FILES), $(wildcard $(RTL_DIR)/*.sv))
 
 sim:
 	verilator --binary --sv --trace \
 		-o $(TOP) \
-		$(RTL_DIR)/*.sv $(TB_DIR)/$(TOP).sv $(TB_ASSERT_DIR)/*.sv \
+		$(PKG_FILES) $(RTL_FILES) $(TB_DIR)/$(TOP).sv $(TB_ASSERT_DIR)/*.sv \
 		--top-module $(TOP)
 	./obj_dir/$(TOP) +verilator+seed+$(shell date +%s)
 	gtkwave ../sim/$(TOP).vcd

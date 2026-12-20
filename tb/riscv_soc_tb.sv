@@ -98,11 +98,33 @@ module riscv_soc_tb;
                 
                 // ///// 1. Measure and print total IPC from coremark - respective change at the core_main.c /////////////
                 automatic int unsigned total_instructions     = dut.main_memory_inst.backing_mem[telemetry_results_memory_line][95:64];
-                automatic int unsigned total_cycles  = dut.main_memory_inst.backing_mem[telemetry_results_memory_line][127:96];  
+                automatic int unsigned total_cycles  = dut.main_memory_inst.backing_mem[telemetry_results_memory_line][127:96]; 
+
+                automatic int unsigned total_cycles_mem_stall = dut.riscv_cpu_inst.mem_stall_cc_counter;
+                automatic int unsigned total_cycles_muldiv_busy = dut.riscv_cpu_inst.muldiv_busy_cc_counter;
+                automatic int unsigned total_cycles_load_use_hzrd_bubble = dut.riscv_cpu_inst.load_use_hzrd_cc_bubble_counter;
+                automatic int unsigned total_cycles_branch_misprediction = dut.riscv_cpu_inst.branch_misprediction_cc_counter;
+                automatic int unsigned total_stall_cycles = total_cycles_mem_stall + total_cycles_muldiv_busy + total_cycles_load_use_hzrd_bubble + total_cycles_branch_misprediction;  
 
                 $display("iterations=%0d, total_cycles=%0d, instructions=%0d, cycles=%0d",                        
                         iterations, coremark_cycles, total_instructions, total_cycles);
-                $display("IPC = %0.4f", real'(total_instructions) / real'(total_cycles));  // caution: see note below
+                $display("IPC = %0.4f", real'(total_instructions) / real'(total_cycles));
+                $display(" Memory stall cycles = %0d (%0.1f)\n Multiplier/Divider busy cycles = %0d (%0.1f)\n Load Hazard bubble cycles = %0d (%0.1f)\n Branch Misprediction cycles = %0d (%0.1f)\n Total stall cycles = %0d (%0.1f)",
+                total_cycles_mem_stall, real'(total_cycles_mem_stall)/real'(total_cycles)*100,
+                total_cycles_muldiv_busy, real'(total_cycles_muldiv_busy)/real'(total_cycles)*100,
+                total_cycles_load_use_hzrd_bubble, real'(total_cycles_load_use_hzrd_bubble)/real'(total_cycles)*100,
+                total_cycles_branch_misprediction, real'(total_cycles_branch_misprediction)/real'(total_cycles)*100,
+                total_stall_cycles, real'(total_stall_cycles)/real'(total_cycles)*100);
+
+
+                $display(" Dcache accesses = %0d\n Dcache read accesses = %0d\n Dcache write accesses = %0d\n Dcache flush accesses = %0d\n Dcache read hits = %0d\n Dcache write hits = %0d\n Dcache hit ratio = %0.4f",
+                dut.riscv_cpu_inst.dcache_access_counter, 
+                dut.riscv_cpu_inst.dcache_read_access_counter,
+                dut.riscv_cpu_inst.dcache_write_access_counter,
+                dut.riscv_cpu_inst.dcache_flush_access_counter,
+                dut.riscv_cpu_inst.dcache_read_hit_counter, 
+                dut.riscv_cpu_inst.dcache_write_hit_counter,
+                real'(dut.riscv_cpu_inst.dcache_read_hit_counter + dut.riscv_cpu_inst.dcache_write_hit_counter) / real'(dut.riscv_cpu_inst.dcache_access_counter) * 100);
                 ///////// End 1. //////////////////////////////////////
 
                 /// 2. Measure and print total crc for validation from coremark - respective change at the core_main.c /////////////
@@ -136,8 +158,8 @@ module riscv_soc_tb;
 
 
     initial begin
-        // $dumpfile("../sim/riscv_soc_tb.vcd");
-        // $dumpvars(0, riscv_soc_tb);
+        $dumpfile("../sim/riscv_soc_tb.vcd");
+        $dumpvars(0, riscv_soc_tb);
 
         // Reset for 2 cycles
         rst = 1'b1;
@@ -145,10 +167,10 @@ module riscv_soc_tb;
         rst = 1'b0;
 
         // Wait enough cycles to debug the error
-        // repeat(100000000) @(posedge clk); #1; 
+        repeat(10000) @(posedge clk); #1; 
 
         // $fclose(rtl_trace_file);
-        // $finish;
+        $finish;
     end
 
     // initial begin

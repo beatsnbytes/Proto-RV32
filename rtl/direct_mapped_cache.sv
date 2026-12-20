@@ -1,6 +1,8 @@
 // Direct Mapped L1 Cache
 // 1KB, 16B per line
 
+import riscv_cache_pkg::*;
+
 module direct_mapped_cache #(
     localparam int ADDR_WIDTH = 32 
 )(
@@ -26,7 +28,11 @@ module direct_mapped_cache #(
     output logic [127 : 0] mem_wdata,
     input logic mem_resp_valid,
     output logic mem_resp_ready,
-    input logic [127 : 0] mem_resp_data
+    input logic [127 : 0] mem_resp_data,
+    // output logic [3:0] current_state,
+    // output logic [3:0] next_state
+    output cache_state_t current_state,
+    output cache_state_t next_state
 );
 
     // localparam int ADDR_WIDTH = 32;
@@ -65,22 +71,6 @@ module direct_mapped_cache #(
     logic flush_cache_done; 
     logic [31:0] selected_cache_line_word, selected_cache_line_word_masked, masked_word_written; 
 
-    typedef enum logic [3:0] {
-        IDLE            = 4'b0000,
-        M_SEND_LOAD_REQ = 4'b0001,
-        M_WAIT_LOAD_RESP= 4'b0010,
-        WRITE           = 4'b0011,
-        EVICT_LINE      = 4'b0100,
-        M_WAIT_EVICT_RESP=4'b0101,
-        FLUSH_ADDR      = 4'b0110,
-        M_WAIT_FLUSH_RESP=4'b0111,
-        FLUSH_ALL       = 4'b1000,
-        FLUSH_ALL_NEXT  = 4'b1001,
-        CPU_RESPOND     = 4'b1010
-    } state_t;
-
-    state_t current_state, next_state;
-
     assign tag = cpu_addr[ADDR_WIDTH-1 : (OFFSET_WIDTH + INDEX_WIDTH)];
     assign index = cpu_addr[(OFFSET_WIDTH + INDEX_WIDTH) - 1 : (OFFSET_WIDTH)];
     assign offset = cpu_addr[OFFSET_WIDTH - 1 : 0];
@@ -109,13 +99,13 @@ module direct_mapped_cache #(
     // Next state logic - combinational
     always_comb begin
         case (current_state)          
-            IDLE: begin
+            DCACHE_IDLE: begin
                 priority case (1'b1)
-                    !cpu_req_valid       : next_state = IDLE;
+                    !cpu_req_valid       : next_state = DCACHE_IDLE;
                     single_address_flush : next_state = FLUSH_ADDR;
                     whole_cache_flush    : next_state = FLUSH_ALL;
-                    hit && cpu_req_write : next_state = WRITE;
-                    hit                  : next_state = CPU_RESPOND;
+                    hit && cpu_req_write : next_state = WRITE; // write hit (occurence). Duration? 
+                    hit                  : next_state = CPU_RESPOND; // load hit (occurence). Duration?
                     evict_line           : next_state = EVICT_LINE;
                     default              : next_state = M_SEND_LOAD_REQ;
                 endcase
@@ -146,7 +136,7 @@ module direct_mapped_cache #(
 
             WRITE : next_state = write_done ? CPU_RESPOND : WRITE; 
 
-            CPU_RESPOND: next_state = cpu_resp_ready ? IDLE : CPU_RESPOND; 
+            CPU_RESPOND: next_state = cpu_resp_ready ? DCACHE_IDLE : CPU_RESPOND; 
 
             default : next_state = current_state;
         endcase
@@ -175,7 +165,7 @@ module direct_mapped_cache #(
     // State register - sequential
     always_ff @(posedge clk) begin
         if (rst) begin
-            current_state <= IDLE;
+            current_state <= DCACHE_IDLE;
         end else begin
             current_state <= next_state;
         end
@@ -195,7 +185,7 @@ module direct_mapped_cache #(
 
         if (!rst) begin
             case (current_state)
-                IDLE : begin
+                DCACHE_IDLE : begin
                     cpu_req_ready = 1'b1;
                 end
                 EVICT_LINE : begin
@@ -254,7 +244,7 @@ module direct_mapped_cache #(
             cpu_wmask_r <= '0;
             evict_line_r <= '0;
             whole_cache_flush_r <= '0;
-        end else if ((current_state == IDLE) && (cpu_req_ready && cpu_req_valid)) begin
+        end else if ((current_state == DCACHE_IDLE) && (cpu_req_ready && cpu_req_valid)) begin
             cpu_addr_r <= cpu_addr;
             is_write_r <= cpu_req_write;
             cpu_wdata_r <= cpu_wdata;
