@@ -32,11 +32,11 @@ module direct_mapped_cache #(
     // output logic [3:0] current_state,
     // output logic [3:0] next_state
     output cache_state_t current_state,
-    output cache_state_t next_state
+    output cache_state_t next_state,
+    output logic mem_stall
 );
 
-    // localparam int ADDR_WIDTH = 32;
-    localparam int CACHE_ENTRIES = 64;
+    localparam int CACHE_ENTRIES = 16;//64;
     localparam int INDEX_WIDTH = $clog2(CACHE_ENTRIES);    
     localparam int DATA_LINE_WIDTH = 128;
     localparam int OFFSET_WIDTH = $clog2(DATA_LINE_WIDTH/8);
@@ -95,6 +95,8 @@ module direct_mapped_cache #(
     assign single_address_flush = cpu_req_flush && (flush_mode == 3'b010);
     assign whole_cache_flush = cpu_req_flush && (flush_mode == 3'b011);
 
+    assign mem_stall = (current_state == M_WAIT_EVICT_RESP || current_state == M_WAIT_FLUSH_RESP || current_state == M_WAIT_LOAD_RESP) && !(mem_resp_valid && mem_resp_ready); // If the main memory is not ready to respond then we are stalled. This is a stall signal for the CPU to know when it can proceed with the next instruction
+
 
     // Next state logic - combinational
     always_comb begin
@@ -104,10 +106,10 @@ module direct_mapped_cache #(
                     !cpu_req_valid       : next_state = DCACHE_IDLE;
                     single_address_flush : next_state = FLUSH_ADDR;
                     whole_cache_flush    : next_state = FLUSH_ALL;
-                    hit && cpu_req_write : next_state = WRITE; // write hit (occurence). Duration? 
-                    hit                  : next_state = CPU_RESPOND; // load hit (occurence). Duration?
-                    evict_line           : next_state = EVICT_LINE;
-                    default              : next_state = M_SEND_LOAD_REQ;
+                    hit && cpu_req_write : next_state = WRITE; // write hit (occurence).
+                    hit                  : next_state = CPU_RESPOND; // load hit (occurence).
+                    evict_line           : next_state = EVICT_LINE; // It is set only in a conflict miss. I can count it!
+                    default              : next_state = M_SEND_LOAD_REQ; // It is a miss and the line is clean. I can count it!
                 endcase
             end            
             EVICT_LINE : next_state =  mem_req_ready ? M_WAIT_EVICT_RESP : EVICT_LINE;           

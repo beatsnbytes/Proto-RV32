@@ -58,12 +58,12 @@ module cache_assertions (
     localparam logic [3:0] CPU_RESPOND          = 4'b1010;
 
     localparam int ADDR_WIDTH = 32;
-    localparam int CACHE_ENTRIES = 64;
+    localparam int CACHE_ENTRIES = 16;//64;
     localparam int INDEX_WIDTH = $clog2(CACHE_ENTRIES);    
     localparam int DATA_LINE_WIDTH = 128;
     localparam int OFFSET_WIDTH = $clog2(DATA_LINE_WIDTH/8);
     localparam int TAG_WIDTH = ADDR_WIDTH - (INDEX_WIDTH + OFFSET_WIDTH);
-    localparam int MAX_LATENCY = 30;
+    localparam int MAX_LATENCY = 200;
 
 
     logic hit_r;

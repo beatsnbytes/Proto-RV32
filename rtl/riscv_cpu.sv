@@ -25,7 +25,8 @@ module riscv_cpu #(
      output logic [31:0] cpu_wb_pc,
     // Dcache state inputs for monitoring
     input cache_state_t dcache_current_state,
-    input cache_state_t dcache_next_state
+    input cache_state_t dcache_next_state,
+    input logic main_mem_stall
 );
 
     logic [4:0] rs1_addr, rs2_addr, rd_addr;
@@ -491,6 +492,7 @@ module riscv_cpu #(
     localparam int DCACHE_COUNTER_WIDTH = 32;
     logic event_dcache_access, event_dcache_read_hit, event_dcache_write_hit;
     logic event_dcache_read_access, event_dcache_write_access, event_dcache_flush_access;
+    logic event_dcache_read_miss, event_dcache_write_miss, event_dcache_read_conflict_miss, event_dcache_write_conflict_miss;
     always_comb begin : cache_monitoring_logic
         event_dcache_access = cpu_req_valid && cpu_req_ready && mem_valid_instr; /// Can be deduced by the valid handshake signal. This is the number of times the CPU has requested a cache access (read/write/flush)
         event_dcache_read_access = event_dcache_access && mem_memory_read;
@@ -498,12 +500,17 @@ module riscv_cpu #(
         event_dcache_flush_access = event_dcache_access && mem_is_flush;
         event_dcache_read_hit = (dcache_current_state == DCACHE_IDLE) && (dcache_next_state == CPU_RESPOND) && mem_valid_instr && mem_memory_read; // Can be deduced by the valid handshake signal. This is the number of times the CPU has requested a cache access (read/write/flush)
         event_dcache_write_hit = (dcache_current_state == DCACHE_IDLE) && (dcache_next_state == WRITE) && mem_valid_instr && mem_memory_write; // Can be deduced by the valid handshake signal. This is the number of times the CPU has requested a cache access (read/write/flush)
-
+        event_dcache_read_miss = (dcache_current_state == DCACHE_IDLE) && ((dcache_next_state == M_SEND_LOAD_REQ) || (dcache_next_state == EVICT_LINE)) && mem_valid_instr && mem_memory_read; 
+        event_dcache_write_miss = (dcache_current_state == DCACHE_IDLE) && ((dcache_next_state == M_SEND_LOAD_REQ) || (dcache_next_state == EVICT_LINE)) && mem_valid_instr && mem_memory_write; 
+        event_dcache_read_conflict_miss = (dcache_current_state == DCACHE_IDLE) && (dcache_next_state == EVICT_LINE) && mem_valid_instr && mem_memory_read;
+        event_dcache_write_conflict_miss = (dcache_current_state == DCACHE_IDLE) && (dcache_next_state == EVICT_LINE) && mem_valid_instr && mem_memory_write;
     end
     //TODO Why do I have a handshake when the mem instruction is not valid? Can this be legal?
 
     logic [DCACHE_COUNTER_WIDTH-1:0] dcache_access_counter, dcache_read_hit_counter, dcache_write_hit_counter;
     logic [DCACHE_COUNTER_WIDTH-1:0] dcache_read_access_counter, dcache_write_access_counter, dcache_flush_access_counter;
+    logic [DCACHE_COUNTER_WIDTH-1:0] main_mem_stall_counter;
+    logic [DCACHE_COUNTER_WIDTH-1:0] dcache_read_miss_counter, dcache_write_miss_counter, dcache_read_conflict_miss_counter, dcache_write_conflict_miss_counter;
     always_ff @(posedge clk) begin : dcache_event_counter_logic //TODO to be replaced by the respective csr register readout. This is just for debug purposes
         if (rst) begin
             dcache_access_counter <= '0;
@@ -512,6 +519,11 @@ module riscv_cpu #(
             dcache_read_access_counter <= '0;
             dcache_write_access_counter <= '0;
             dcache_flush_access_counter <= '0;
+            main_mem_stall_counter <= '0;
+            dcache_read_miss_counter <= '0;
+            dcache_write_miss_counter <= '0;
+            dcache_read_conflict_miss_counter <= '0;
+            dcache_write_conflict_miss_counter <= '0;
         end else begin
             dcache_access_counter <= event_dcache_access ? (dcache_access_counter + 1) : dcache_access_counter;
             dcache_read_hit_counter <= event_dcache_read_hit ? (dcache_read_hit_counter + 1) : dcache_read_hit_counter;
@@ -519,6 +531,11 @@ module riscv_cpu #(
             dcache_read_access_counter <= event_dcache_read_access ? (dcache_read_access_counter + 1) : dcache_read_access_counter;
             dcache_write_access_counter <= event_dcache_write_access ? (dcache_write_access_counter + 1) : dcache_write_access_counter;
             dcache_flush_access_counter <= event_dcache_flush_access ? (dcache_flush_access_counter + 1) : dcache_flush_access_counter;
+            main_mem_stall_counter <= main_mem_stall ? (main_mem_stall_counter + 1) : main_mem_stall_counter;
+            dcache_read_miss_counter <= event_dcache_read_miss ? (dcache_read_miss_counter + 1) : dcache_read_miss_counter;
+            dcache_write_miss_counter <= event_dcache_write_miss ? (dcache_write_miss_counter + 1) : dcache_write_miss_counter;
+            dcache_read_conflict_miss_counter <= event_dcache_read_conflict_miss ? (dcache_read_conflict_miss_counter + 1) : dcache_read_conflict_miss_counter;
+            dcache_write_conflict_miss_counter <= event_dcache_write_conflict_miss ? (dcache_write_conflict_miss_counter + 1) : dcache_write_conflict_miss_counter;
         end
     end
 

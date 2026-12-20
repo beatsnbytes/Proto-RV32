@@ -39,6 +39,7 @@ module riscv_soc #(
 
     logic [3:0] dcache_current_state;
     logic [3:0] dcache_next_state;
+    logic main_mem_stall;
 
     riscv_cpu #(
         .IMEM_HEX_FILE(IMEM_HEX_FILE)
@@ -59,7 +60,8 @@ module riscv_soc #(
         .cpu_resp_ready(cpu_resp_ready),
         .cpu_wb_pc(cpu_wb_pc), 
         .dcache_current_state(dcache_current_state),
-        .dcache_next_state(dcache_next_state)       
+        .dcache_next_state(dcache_next_state),
+        .main_mem_stall(main_mem_stall)       
     );
 
     direct_mapped_cache direct_mapped_cache_inst(  // 1KB = 64 entries -- 128 bits wide each -- 4 * 32bit words
@@ -87,7 +89,8 @@ module riscv_soc #(
         .mem_resp_ready(mem_resp_ready),
         .mem_resp_data(mem_resp_data),   //128 bits deep
         .current_state(dcache_current_state),
-        .next_state(dcache_next_state)
+        .next_state(dcache_next_state),
+        .mem_stall(main_mem_stall)
     );
 
 `ifndef SYNTHESIS
